@@ -7,7 +7,7 @@
 # Every HTTP request made by the plugins (SwitchBot API, switchbot-aircon) has a timeout and is retried
 # on network errors, timeouts, HTTP 429 and 5xx (not on other 4xx, e.g. a wrong token). The wait before
 # each retry doubles (at most 30 s). All keys are optional; these are the defaults.
-retries = 3               # retries after the first attempt (0 = try once)
+retries = 30              # retries after the first attempt (0 = try once; 30 ≈ 15 min)
 timeout_seconds = 10      # timeout of each attempt
 retry_delay_seconds = 1   # wait before the first retry
 

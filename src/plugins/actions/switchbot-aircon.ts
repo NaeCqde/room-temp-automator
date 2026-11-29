@@ -10,7 +10,12 @@ export const switchbotAirconAction: ActionPlugin = {
     async execute(payload, config) {
         const baseUrl = ((config.base_url as string | undefined) ?? 'http://127.0.0.1:10510').replace(/\/$/, '');
 
-        const response = await fetchWithRetry('switchbot-aircon', `${baseUrl}/parameter/${payload}`, { method: 'POST' });
+        const response = await fetchWithRetry('switchbot-aircon', `${baseUrl}/parameter/${payload}`, { method: 'POST' }, {
+            // switchbot-aircon retries the SwitchBot cloud for up to 10 minutes itself; wait for its answer
+            retries: 2,
+            timeoutMs: 12 * 60_000,
+            retryDelayMs: 5_000,
+        });
 
         if (!response.ok) {
             throw new Error(
