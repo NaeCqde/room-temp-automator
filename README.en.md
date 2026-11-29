@@ -102,7 +102,7 @@ Every HTTP request a plugin makes (SwitchBot API, switchbot-aircon) has a timeou
 
 ```toml
 [http]                      # all optional; these are the defaults
-retries = 3                 # retries after the first attempt (0 = try once)
+retries = 30                # retries after the first attempt (0 = try once; 30 ≈ 15 min)
 timeout_seconds = 10        # timeout of each attempt
 retry_delay_seconds = 1     # wait before the first retry
 ```

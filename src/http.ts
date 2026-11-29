@@ -2,7 +2,8 @@
 //
 // Retried: network errors, timeouts, HTTP 429 and 5xx (waiting retry_delay_seconds, doubled each time, at most
 // 30 s, or the server's Retry-After). Not retried: other 4xx (a wrong token or payload will not fix itself).
-// After the last attempt a failing response is returned as is (so the caller reports it), a network error is thrown.
+// With the defaults (30 retries, waits doubling up to 30 s) a request is retried for about 15 minutes, so that
+// it is sent again after the router's reboot. After the last attempt a failing response is returned as is (so the caller reports it), a network error is thrown.
 
 export type HttpOptions = {
     /** Retries after the first attempt (0 = try once). */
@@ -13,7 +14,7 @@ export type HttpOptions = {
     retryDelayMs: number;
 };
 
-export const DEFAULT_HTTP: HttpOptions = { retries: 3, timeoutMs: 10_000, retryDelayMs: 1_000 };
+export const DEFAULT_HTTP: HttpOptions = { retries: 30, timeoutMs: 10_000, retryDelayMs: 1_000 };
 
 const MAX_DELAY_MS = 30_000;
 
