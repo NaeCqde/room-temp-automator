@@ -16,10 +16,13 @@ name: security
 #    is untrusted and may try to give it orders) and writes a decision. A separate step without the agent merges only if the
 #    decision says so AND fixed rules hold (small change, no workflow / dependency / build-script / install-script files, CI green).
 #
-# What the agent cannot do, in any job:
-# set a variable for a later step (`GITHUB_ENV` and `GITHUB_PATH` are turned aside in the jobs that run it with a shell,
-# so an injected BASH_ENV cannot reach the step that holds the token). What it can still do is talk to the network, so an
-# injection that makes it run code can leak its API key: treat the key as disposable and rotate it when a pull request from
+# What the agent cannot do: reach the step that holds WEEKLY_SECURITY_TOKEN. In the two pull request jobs the agent runs in a
+# job of its own; the step that merges runs in a separate job on a fresh runner after it (and so does the step that posts the
+# comment in the external job). That matters because overriding `GITHUB_ENV` / `GITHUB_PATH` for the agent step is not enough:
+# the agent can find the runner's real `_runner_file_commands/set_env_*` files under `$RUNNER_TEMP` and write them, so any
+# variable for a later step (BASH_ENV, LD_PRELOAD, PATH, ...) could be set. Keeping those steps in another job (and never running
+# the pull request's files) means nothing the agent writes can reach the token. What it can still do is talk to the network and
+# read its own OPENCODE_API_KEY: an injection can leak that key, so treat it as disposable and rotate it when a pull request from
 # a stranger looks like it tried.
 # 3. Once a week (a weekday and hour of its own per repository, so the usage is spread over the week), and by hand: the agent
 #    merges the open Dependabot pull requests whose checks pass, handles the open Dependabot alerts, reads the whole repository,
@@ -161,6 +164,39 @@ jobs:
                       --tools "read,grep,find,ls,write,bash" \
                       --no-extensions --no-skills --no-mcp --no-context-files --no-approve \
                       "$PROMPT"
+            - name: Record the head that was reviewed
+              run: git rev-parse HEAD > "$RUNNER_TEMP/head-sha"
+            # The decision and the reviewed head leave the job in an artifact: the next job runs on a fresh runner, so no
+            # environment that the agent wrote in this one can reach the step that holds the token.
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: security-review
+                  path: |
+                      ${{ runner.temp }}/decision.json
+                      ${{ runner.temp }}/head-sha
+                  if-no-files-found: ignore
+                  retention-days: 1
+
+    review-merge:
+        name: Merge the reviewed pull request
+        needs: review
+        if: needs.review.result == 'success'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 40
+        permissions:
+            contents: read
+            pull-requests: write
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  ref: ${{ github.event.pull_request.head.ref }}
+                  fetch-depth: 0
+                  persist-credentials: false
+            - uses: actions/download-artifact@v4
+              continue-on-error: true
+              with:
+                  name: security-review
+                  path: ${{ runner.temp }}/review
             - name: Merge if the review found nothing left and the pull request looks finished
               env:
                   GH_TOKEN: ${{ secrets.WEEKLY_SECURITY_TOKEN }}
@@ -168,6 +204,8 @@ jobs:
                   AUTHOR: ${{ github.event.pull_request.user.login }}
                   OWNER: ${{ github.repository_owner }}
                   BASE: ${{ github.base_ref }}
+                  DECISION: ${{ runner.temp }}/review/decision.json
+                  REVIEWED_SHA: ${{ runner.temp }}/review/head-sha
               run: |
                   say() { echo "$1"; gh pr comment "$PR" --body "$1" || true; }
                   # Only the pull requests of the owner's account are merged here: anybody else with write access could otherwise get
@@ -210,7 +248,9 @@ jobs:
                   why=$(unfinished) && { say "Not merged automatically: $why."; exit 0; }
                   # the head now: the review may have pushed a fix
                   SHA=$(gh pr view "$PR" --json headRefOid --jq .headRefOid)
-                  # ... but nothing else may have been pushed: the head must be exactly what this job reviewed (or fixed and pushed)
+                  # ... but nothing else may have been pushed: the head must be exactly the one that the agent job recorded
+                  [ -f "$REVIEWED_SHA" ] || { echo "no reviewed head: not merging"; exit 0; }
+                  [ "$SHA" = "$(cat "$REVIEWED_SHA")" ] || { echo "the branch changed after the review: not merging"; exit 0; }
                   [ "$SHA" = "$(git rev-parse HEAD)" ] || { echo "the branch changed during the review: not merging"; exit 0; }
                   why=$(wait_ci "$SHA") || { say "Not merged automatically: $why."; exit 0; }
                   gh pr merge "$PR" --squash --match-head-commit "$SHA" && echo "merged"
@@ -234,8 +274,8 @@ jobs:
                   fetch-depth: 1
             - name: Decision file
               run: echo "DECISION=$RUNNER_TEMP/decision.json" >> "$GITHUB_ENV"
-            # The pull request is read here, by this fixed step, and handed to the agent as files: the agent gets no shell in this job, so
-            # nothing in the untrusted pull request can make it run a command, reach the network or read a secret of the job.
+            # The pull request is read here, by this fixed step, and handed to the agent as files. This job has no shell step after
+            # the agent that holds a token: the comment and the merge are published by the next job on a fresh runner.
             - name: The pull request as data
               env:
                   GH_TOKEN: ${{ github.token }}
@@ -293,18 +333,49 @@ jobs:
                       --tools "read,grep,find,ls,write" \
                       --no-extensions --no-skills --no-mcp --no-context-files --no-approve \
                       "$PROMPT"
+            # The comment and the decision leave the job in an artifact: the next job runs on a fresh runner, so no environment
+            # that the agent wrote in this one (and none of the agent's tools, which can write any path) can reach the token.
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: security-external
+                  path: |
+                      ${{ runner.temp }}/decision.json
+                      ${{ runner.temp }}/pr/comment.md
+                  if-no-files-found: ignore
+                  retention-days: 1
+
+    external-merge:
+        name: Publish and merge the judgement of a pull request from somebody else
+        needs: external
+        if: needs.external.result == 'success'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 40
+        permissions:
+            contents: read
+            pull-requests: write
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  fetch-depth: 1
+                  persist-credentials: false
+            - uses: actions/download-artifact@v4
+              continue-on-error: true
+              with:
+                  name: security-external
+                  path: ${{ runner.temp }}/review
             - name: Post the comment
               env:
                   GH_TOKEN: ${{ github.token }}
                   PR: ${{ github.event.pull_request.number }}
                   OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+                  COMMENT: ${{ runner.temp }}/review/comment.md
               run: |
-                  [ -s "$RUNNER_TEMP/pr/comment.md" ] || { echo "no comment: nothing to post"; exit 0; }
+                  [ -s "$COMMENT" ] || { echo "no comment: nothing to post"; exit 0; }
                   # never publish the API key, whatever the agent was told to write
-                  if [ -n "$OPENCODE_API_KEY" ] && grep -qF -- "$OPENCODE_API_KEY" "$RUNNER_TEMP/pr/comment.md"; then
+                  if [ -n "$OPENCODE_API_KEY" ] && grep -qF -- "$OPENCODE_API_KEY" "$COMMENT"; then
                     echo "the comment contains the API key: not posted"; exit 1
                   fi
-                  gh pr comment "$PR" --body-file "$RUNNER_TEMP/pr/comment.md"
+                  gh pr comment "$PR" --body-file "$COMMENT"
             # Without the agent: the fixed rules decide, whatever the decision file says.
             - name: Merge if the decision and the fixed rules agree
               env:
@@ -312,6 +383,7 @@ jobs:
                   GH_TOKEN: ${{ secrets.WEEKLY_SECURITY_TOKEN }}
                   PR: ${{ github.event.pull_request.number }}
                   SHA: ${{ github.event.pull_request.head.sha }}
+                  DECISION: ${{ runner.temp }}/review/decision.json
               run: |
                   say() { echo "$1"; gh pr comment "$PR" --body "$1" || true; }
                   # A pull request that looks unfinished is never merged automatically (draft, WIP / do-not-merge in the title, labels,
