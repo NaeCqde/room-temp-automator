@@ -1,8 +1,8 @@
 name: ci
 
-# Every job runs on every push and pull request: the build of the executable for every platform, the archive of each, and
+# A push to main and a pull request run this file: the build of the executable for every platform, the archive of each, and
 # the release. A version tag (`git tag v0.1.0 && git push --tags`), or a run started by hand from the Actions tab with a tag
-# name, makes the release of that tag. A push to main updates the release `latest` (its tag moves to the pushed commit), usually with the files that the pull request run built (see `reuse`); other branches only build.
+# name, makes the release of that tag. A push to main updates the release `latest` (its tag moves to the pushed commit), usually with the files that the pull request run built (see `reuse`); a push to another branch runs nothing.
 # A pull request does not publish anything.
 on:
     push:
@@ -18,7 +18,9 @@ on:
             - ".github/dependabot.yml"
             - ".github/workflows/security.yml"
             - "**/.DS_Store"
-        branches: ["**"]
+        # Only a push to main and a pull request run this file: a push to another branch builds nothing, so a stale branch
+        # cannot publish a release from its own old copy of this workflow.
+        branches: ["main"]
         tags:
             - "v*"
     pull_request:
