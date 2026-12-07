@@ -38,8 +38,12 @@ export const switchbotHubSensor: SensorPlugin = {
             );
         }
 
+        // The id is one path segment of the URL: encode it so that a device_id containing "/", "?" or "#"
+        // cannot point the signed request at another endpoint.
+        const url = `https://api.switch-bot.com/v1.1/devices/${encodeURIComponent(deviceId)}/status`;
+
         // Signed again for every attempt (new timestamp and nonce)
-        const response = await fetchWithRetry('switchbot-hub', `https://api.switch-bot.com/v1.1/devices/${deviceId}/status`, () => {
+        const response = await fetchWithRetry('switchbot-hub', url, () => {
             const { t, nonce, sign } = signRequest(token, secret);
             return {
                 method: 'GET',

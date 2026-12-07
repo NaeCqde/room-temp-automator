@@ -12,20 +12,27 @@ function crossed(trigger: Trigger, previous: number, current: number): boolean {
     return previous > trigger.temp && current <= trigger.temp;
 }
 
+// The registries are plain objects, so a configured name such as "constructor" or "__proto__" would
+// resolve to an inherited property of Object.prototype and pass for a registered plugin (then fail on
+// every poll instead of stopping at startup). Only a key that the registry itself owns is a plugin.
+function registeredPlugin<T>(registry: Record<string, T>, name: string): T | undefined {
+    return Object.hasOwn(registry, name) ? registry[name] : undefined;
+}
+
 function validatePlugins(config: Config): void {
-    if (!sensorPlugins[config.sensor.plugin]) {
+    if (!registeredPlugin(sensorPlugins, config.sensor.plugin)) {
         throw new Error(
             `[ERROR] Unknown sensor plugin "${config.sensor.plugin}". Available: ${Object.keys(sensorPlugins).join(', ')}`,
         );
     }
     for (const action of config.actions) {
-        if (!actionPlugins[action.plugin]) {
+        if (!registeredPlugin(actionPlugins, action.plugin)) {
             throw new Error(
                 `[ERROR] Unknown action plugin "${action.plugin}" (used by action id=${action.id}). Available: ${Object.keys(actionPlugins).join(', ')}`,
             );
         }
     }
-    if (config.startup.customAction.enabled && !actionPlugins[config.startup.customAction.plugin]) {
+    if (config.startup.customAction.enabled && !registeredPlugin(actionPlugins, config.startup.customAction.plugin)) {
         throw new Error(
             `[ERROR] Unknown action plugin "${config.startup.customAction.plugin}" (used by [startup.custom_action]). Available: ${Object.keys(actionPlugins).join(', ')}`,
         );
@@ -115,13 +122,14 @@ async function executeAction(
     reason: FireReason,
     idSuffix: string,
 ): Promise<void> {
-    const plugin = actionPlugins[pluginName];
+    const plugin = registeredPlugin(actionPlugins, pluginName);
     if (!plugin) {
         console.error(`[ERROR] Unknown action plugin "${pluginName}"${idSuffix}`);
         return;
     }
 
-    const pluginConfig = config.plugins[pluginName] ?? {};
+    // Same reason as registeredPlugin: a name like "__proto__" must not pick up an inherited object.
+    const pluginConfig = Object.hasOwn(config.plugins, pluginName) ? config.plugins[pluginName]! : {};
     const label = fireLabel(reason);
 
     try {
@@ -145,7 +153,7 @@ async function fireAction(config: Config, triggerId: number, reason: FireReason)
 export async function runLoop(config: Config): Promise<void> {
     validatePlugins(config);
     setHttpOptions(config.http);
-    const sensor = sensorPlugins[config.sensor.plugin]!;
+    const sensor = registeredPlugin(sensorPlugins, config.sensor.plugin)!;
 
     console.info(
         `[INFO] Using sensor plugin "${sensor.name}", polling every ${config.sensor.pollIntervalSeconds}s`,
